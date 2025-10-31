@@ -47,6 +47,18 @@ runAsUser() {
   launchctl asuser "$uid" sudo -u "$cu" "$@"
 }
 
+displaydialog() { # $1: message $2: title
+    message=${1:-"Message"}
+    title=${2:-"Uninstallomator"}
+    runAsUser osascript -e "button returned of (display dialog \"$message\" with  title \"$title\" buttons {\"Not Now\", \"Quit and Uninstall\"} default button \"Quit and Uninstall\" with icon POSIX file \"$LOGO\" giving up after $PROMPT_TIMEOUT)"
+}
+
+displaydialogContinue() { # $1: message $2: title
+    message=${1:-"Message"}
+    title=${2:-"Uninstallomator"}
+    runAsUser osascript -e "button returned of (display dialog \"$message\" with  title \"$title\" buttons {\"Quit and Uninstall\"} default button \"Quit and Uninstall\" with icon POSIX file \"$LOGO\")"
+}
+
 # --- Notifications (optional) ---
 displaynotification(){ # $1 msg, $2 title
   local message="${1:-Message}" title="${2:-Notification}"
@@ -65,24 +77,112 @@ displaynotification(){ # $1 msg, $2 title
 
 # --- Blocking processes (simple kill policy; extend later if needed) ---
 checkRunningProcesses() {
-  # DEBUG==1 → skip enforcement
-  [[ "${DEBUG:-0}" -eq 1 ]] && { printlog "DEBUG mode: skipping blocking process checks" DEBUG; return; }
-  local counted=0 x
-  for _ in {1..4}; do
-    for x in "${blockingProcesses[@]}"; do
-      [[ "$x" == "NONE" || -z "$x" ]] && continue
-      if pgrep -xq "$x"; then
-        printlog "Found blocking process: $x" INFO
-        pkill "$x" || true
-        sleep 5
-        ((counted++))
-      fi
+    # don't check in DEBUG mode 1
+    if [[ $DEBUG -eq 1 ]]; then
+        printlog "DEBUG mode 1, not checking for blocking processes" DEBUG
+        return
+    fi
+
+    # try at most 3 times
+    for i in {1..4}; do
+        countedProcesses=0
+        for x in ${blockingProcesses}; do
+            if pgrep -xq "$x"; then
+                printlog "found blocking process $x"
+                appClosed=1
+
+                case $BLOCKING_PROCESS_ACTION in
+                    quit|quit_kill)
+                        printlog "telling app $x to quit"
+                        runAsUser osascript -e "tell app \"$x\" to quit"
+                        if [[ $i > 2 && $BLOCKING_PROCESS_ACTION = "quit_kill" ]]; then
+                          printlog "Changing BLOCKING_PROCESS_ACTION to kill"
+                          BLOCKING_PROCESS_ACTION=kill
+                        else
+                            # give the user a bit of time to quit apps
+                            printlog "waiting 30 seconds for processes to quit"
+                            sleep 30
+                        fi
+                        ;;
+                    kill)
+                      printlog "killing process $x"
+                      pkill $x
+                      sleep 5
+                      ;;
+                    prompt_user|prompt_user_then_kill)
+                      button=$(displaydialog "Quit “$x” to continue uninstallation? \n\n(Leave this dialogue if you want to activate this uninstallation later)." "The application “$x” needs to be uninstalled.")
+                      if [[ $button = "Not Now" ]]; then
+                        appClosed=0
+                        cleanupAndExit 10 "user aborted uninstall" ERROR
+                      elif [[ $button = "" ]]; then
+                        appClosed=0
+                        cleanupAndExit 25 "timed out waiting for user response" ERROR
+                      else
+                        if [[ $BLOCKING_PROCESS_ACTION = "prompt_user_then_kill" ]]; then
+                          # try to quit, then set to kill
+                          printlog "telling app $x to quit"
+                          runAsUser osascript -e "tell app \"$x\" to quit"
+                          # give the user a bit of time to quit apps
+                          printlog "waiting 30 seconds for processes to quit"
+                          sleep 30
+                          printlog "Changing BLOCKING_PROCESS_ACTION to kill"
+                          BLOCKING_PROCESS_ACTION=kill
+                        else
+                          printlog "telling app $x to quit"
+                          runAsUser osascript -e "tell app \"$x\" to quit"
+                          # give the user a bit of time to quit apps
+                          printlog "waiting 30 seconds for processes to quit"
+                          sleep 30
+                        fi
+                      fi
+                      ;;
+                    prompt_user_loop)
+                      button=$(displaydialog "Quit “$x” to continue uninstallation? \n\n(Click “Not Now” to be asked in 1 hour, or leave this open until you are ready)." "The application “$x” needs to be uninstalled.")
+                      if [[ $button = "Not Now" ]]; then
+                        if [[ $i < 2 ]]; then
+                          printlog "user wants to wait an hour"
+                          sleep 3600 # 3600 seconds is an hour
+                        else
+                          printlog "change of BLOCKING_PROCESS_ACTION to tell_user"
+                          BLOCKING_PROCESS_ACTION=tell_user
+                        fi
+                      else
+                        printlog "telling app $x to quit"
+                        runAsUser osascript -e "tell app \"$x\" to quit"
+                        # give the user a bit of time to quit apps
+                        printlog "waiting 30 seconds for processes to quit"
+                        sleep 30
+                      fi
+                      ;;
+                    tell_user|tell_user_then_kill)
+                      button=$(displaydialogContinue "Quit “$x” to continue uninstallation? (This is an important uninstallation). Wait for notification of uninstallation before launching app again." "The application “$x” needs to be uninstalled.")
+                      printlog "telling app $x to quit"
+                      runAsUser osascript -e "tell app \"$x\" to quit"
+                      # give the user a bit of time to quit apps
+                      printlog "waiting 30 seconds for processes to quit"
+                      sleep 30
+                      if [[ $i > 1 && $BLOCKING_PROCESS_ACTION = tell_user_then_kill ]]; then
+                          printlog "Changing BLOCKING_PROCESS_ACTION to kill"
+                          BLOCKING_PROCESS_ACTION=kill
+                      fi
+                      ;;
+                    silent_fail)
+                      appClosed=0
+                      cleanupAndExit 12 "blocking process '$x' found, aborting" ERROR
+                      ;;
+                esac
+
+                countedProcesses=$((countedProcesses + 1))
+            fi
+        done
+
     done
-  done
-  if (( counted > 0 )) && pgrep -fq "${bundle_id:-__nope__}"; then
-    cleanupAndExit 11 "Could not quit all processes for $app_name; aborting." ERROR
-  fi
-  printlog "No blocking processes remain" INFO
+
+    if [[ $countedProcesses -ne 0 ]]; then
+        cleanupAndExit 11 "could not quit all processes, aborting..." ERROR
+    fi
+
+    printlog "no more blocking processes, continue with uninstall" REQ
 }
 
 # --- Launchd unload + file removal + receipts ---

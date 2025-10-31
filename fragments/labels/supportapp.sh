@@ -1,0 +1,25 @@
+supportapp)
+    app_name="Support"
+    bundle_id="nl.root3.support"
+    app_paths=(
+      "/Applications/Support.app"
+    )
+    pkgs=()
+    files=(
+      "/private/var/db/receipts/nl.root3.support.bom"
+    )
+    user_files=(
+      "%USER_HOME%/Library/Application Scripts/nl.root3.support"
+      "%USER_HOME%/Library/Containers/nl.root3.support"
+    )
+    agents=(
+      "/Library/LaunchAgents/nl.root3.support.plist"
+    )
+    daemons=(
+      "/Library/LaunchDaemons/nl.root3.support.helper.plist"
+    )
+    profiles=(
+      "/Library/Preferences/nl.root3.support.plist"
+      "/private/var/db/receipts/nl.root3.support.plist"
+    )
+;;
